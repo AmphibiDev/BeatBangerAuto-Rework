@@ -10,7 +10,7 @@ DWORD ProcessManager::getProcessId(const QString& processName)
         return 0;
     }
 
-    PROCESSENTRY32W entry = { sizeof(PROCESSENTRY32W) };
+    PROCESSENTRY32W entry = {sizeof(PROCESSENTRY32W)};
     DWORD pid = 0;
 
     std::wstring wideProcessName = processName.toStdWString();
@@ -83,8 +83,7 @@ bool ProcessManager::writeMemory(HANDLE process, uintptr_t address, const void* 
     }
 
     SIZE_T bytesWritten;
-    bool success = WriteProcessMemory(process, reinterpret_cast<LPVOID>(address),
-        buffer, size, &bytesWritten);
+    bool success = WriteProcessMemory(process, reinterpret_cast<LPVOID>(address), buffer, size, &bytesWritten);
 
     if (!success) {
         qDebug() << "[ERROR] Failed to write memory at address" << Qt::hex << address << "Error:" << GetLastError();
@@ -103,30 +102,15 @@ void ProcessManager::getSystemMemoryLimits(uint8_t*& minAddress, uint8_t*& maxAd
     maxAddress = static_cast<uint8_t*>(sysInfo.lpMaximumApplicationAddress);
 }
 
-QString ProcessManager::computeProcessMD5(DWORD pid) {
-    if (pid == 0) return QString();
-
-    HANDLE hProcess = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
-    if (!hProcess) return QString();
-
-    HMODULE hMod;
-    DWORD cbNeeded;
-    QString hashResult;
-
-    if (EnumProcessModules(hProcess, &hMod, sizeof(hMod), &cbNeeded)) {
-        wchar_t modulePath[MAX_PATH];
-        if (GetModuleFileNameExW(hProcess, hMod, modulePath, MAX_PATH)) {
-            QFile file(QString::fromWCharArray(modulePath));
-            if (file.open(QIODevice::ReadOnly)) {
-                QCryptographicHash hash(QCryptographicHash::Md5);
-                if (hash.addData(&file)) {
-                    hashResult = hash.result().toHex();
-                }
-                file.close();
-            }
-        }
+QString ProcessManager::imagePath(HANDLE process)
+{
+    if (!process) {
+        return {};
     }
-
-    CloseHandle(hProcess);
-    return hashResult;
+    wchar_t path[32768];
+    DWORD size = 32768;
+    if (!QueryFullProcessImageNameW(process, 0, path, &size)) {
+        return {};
+    }
+    return QString::fromWCharArray(path, size);
 }

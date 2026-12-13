@@ -1,77 +1,399 @@
 #include "memoryscanner.h"
+#include <QCryptographicHash>
+#include <functional>
+#include <cstring>
 
-MemoryScanner::MemoryRegionScanThread::MemoryRegionScanThread(
-    MemoryScanner* scanner, HANDLE process, const VersionConfig& config,
-    uint8_t* startAddr, uint8_t* endAddr, int threadId)
-    : m_scanner(scanner), m_process(process), m_config(config),
-    m_startAddr(startAddr), m_endAddr(endAddr), m_threadId(threadId)
+class AutoplaySession
 {
-    m_result = {threadId, 0, false};
+public:
+    enum class State
+    {
+        Waiting,
+        Ready,
+        Active,
+        Ambiguous,
+        Error,
+        Closed,
+        Unsupported
+    };
+    AutoplaySession(ProcessHandle handle, PackProfile::Profile profile, int field);
+    ~AutoplaySession();
+    State poll(const std::function<bool()>& cancel);
+    bool restore();
+    QString version() const;
+
+private:
+    struct Data;
+    std::unique_ptr<Data> m_data;
+};
+
+namespace {
+using Word = uint32_t;
+constexpr Word global = 0x07000000;
+constexpr Word nil = 0x09000000;
+constexpr size_t chunk = 2 * 1024 * 1024;
+constexpr size_t overlap = 1024;
+struct Gate
+{
+    size_t length, operand;
+    Word value;
+    const char* digest;
+};
+const std::vector<Gate> legacy = {
+    {0x7e, 32, 0x04000001, "a919c75dc8e50a6b55a90c6bfc576f3fd550cc86be49604ff211b088122978a3"},
+    {0x82, 53, 0x04000000, "22816dde3450f8bca7e924b07b38c80fcb517304302f5f96070140d59f5d73e6"},
+    {0x2f, 6, 0x04000000, "e6f6e7629d8c3534951310cb1f72c8437355f67d8f0e6ca61d8df20d34aac8b2"}};
+const std::vector<Gate> heartDemo = {
+    {0x8b, 6, nil, "92d19edf97fdefb0d39af5dbbbff6806ba30331e932711e6ac6d6cb5bc27e33e"},
+    {0x57, 18, 0x04000000, "5cd71e544c4d17f75c161f5e4703b4a70afbebc1dc587e4082ceba2b22cc3ae6"},
+    {0x2e, 33, 0x04000003, "cc93ed832635daf049c29590ffe78265af49265d7c8e3f7984b50097a74c37ae"}};
+const std::vector<Gate> noteDetectorDemo = {
+    {0x95, 52, 0x04000001, "721f2210685ab852f8fbbc688ede2e05022d7ea4290e4912f50c575494f312af"},
+    {0xa0, 86, 0x05000002, "00a58eac6218b43a1fc27c4bcd632cbe7b692adc6763f8533c649a16912e5ef3"}};
+Word word(const uint8_t* p)
+{
+    Word v;
+    std::memcpy(&v, p, sizeof v);
+    return v;
+}
+bool fingerprint(const uint8_t* code, const Gate& g)
+{
+    std::array<Word, 160> data;
+    if (g.length > data.size() || word(code + 4 * g.operand) != 0x05000001) {
+        return false;
+    }
+    std::memcpy(data.data(), code, 4 * g.length);
+    for (size_t i = 0; i < g.length; ++i) {
+        if ((data[i] & 0xff000000) == global) {
+            data[i] = global;
+        }
+    }
+    auto bytes = QByteArrayView(reinterpret_cast<const char*>(data.data()), 4 * g.length);
+    return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex() == g.digest;
+}
+constexpr uint8_t steam49Types[] = {1, 1, 1, 2, 1, 3, 1, 1, 1, 3,  3, 3, 28, 3, 3, 2, 2, 3, 3, 28,
+                                    4, 3, 1, 1, 1, 1, 1, 1, 2, 28, 3, 2, 2,  2, 2, 2, 2, 2, 2};
+constexpr uint8_t earlyTypes[] = {1, 1, 1,  2, 1, 1, 1, 1, 1, 3, 3, 3, 2,  28, 2,  3, 3, 2, 2,
+                                  3, 3, 28, 4, 3, 1, 1, 1, 1, 1, 1, 2, 28, 3,  28, 2, 2, 2, 2};
+constexpr uint8_t currentTypes[] = {1, 1, 1,  2, 1, 1, 1, 1, 1, 1, 3, 3, 3,  2, 28, 2, 3, 3, 2, 2,
+                                    3, 3, 28, 4, 3, 1, 1, 1, 1, 1, 1, 2, 28, 3, 28, 2, 2, 2, 2};
+struct Layout
+{
+    const uint8_t* types;
+    size_t count;
+    template <size_t N>
+    constexpr Layout(const uint8_t (&fields)[N])
+        : types(fields)
+        , count(N)
+    {
+    }
+    size_t bytes() const
+    {
+        return count * 24;
+    }
+};
+bool manager(const uint8_t* p, Layout layout)
+{
+    for (size_t i = 0; i < layout.count; ++i) {
+        if (word(p + 24 * i) != layout.types[i]) {
+            return false;
+        }
+        if (layout.types[i] == 1 && p[24 * i + 8] > 1) {
+            return false;
+        }
+    }
+    return true;
+}
+constexpr size_t detectorWords = 147;
+constexpr size_t vectorHeader = 16;
+constexpr size_t detectorSize = vectorHeader + detectorWords * sizeof(Word);
+constexpr size_t propertyIndex = 66;
+bool detector3531(const uint8_t* p)
+{
+    if (word(p) != 1 || word(p + 4) != 0 || word(p + 8) != detectorWords || word(p + 12) != 0) {
+        return false;
+    }
+    std::array<Word, detectorWords> code;
+    std::memcpy(code.data(), p + vectorHeader, detectorWords * sizeof(Word));
+    if (code[propertyIndex] != 3 || code[6] != 0) {
+        return false;
+    }
+    const Word gameManager = code[2];
+    for (size_t i = 0; i + 2 < code.size(); ++i) {
+        if (code[i] != 103) {
+            continue;
+        }
+        if (code[i + 2] != gameManager) {
+            return false;
+        }
+        code[i + 2] = 0;
+    }
+    const auto data = QByteArrayView(reinterpret_cast<const char*>(code.data()), detectorWords * sizeof(Word));
+    return QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex() ==
+           "3ce1bb4904d8788246ad4a7a1c1ddb525210ef0513ac26b51ba14f795e738084";
+}
+struct Change
+{
+    uintptr_t address = 0;
+    std::vector<uint8_t> before, after;
+    size_t offset = 0, width = 0;
+    bool owned = false;
+};
+enum class Mode
+{
+    Script,
+    Detector3531,
+    Manager,
+    Unknown
+};
 }
 
-void MemoryScanner::MemoryRegionScanThread::run()
+struct AutoplaySession::Data
 {
-    PatternMatcher matcher(m_config.autoplayPattern);
-    if (!matcher.isValid()) {
-        return;
+    ProcessHandle handle;
+    Mode mode = Mode::Unknown;
+    QString label;
+    Layout layout{currentTypes};
+    size_t devAutoplay = 0;
+    const std::vector<Gate>* gates = nullptr;
+    std::vector<Change> changes;
+    bool read(uintptr_t addr, void* buf, size_t n) const
+    {
+        return ProcessManager::readMemory(handle.get(), addr, buf, n);
     }
-
-    MEMORY_BASIC_INFORMATION memInfo;
-    uint8_t* address = m_startAddr;
-    std::vector<uint8_t> buffer(Constants::MEMORY_CHUNK_SIZE);
-
-    while (address < m_endAddr && VirtualQueryEx(m_process, address, &memInfo, sizeof(memInfo))) {
-        if (m_scanner->shouldStop()) {
-            return;
+    bool live() const
+    {
+        return WaitForSingleObject(handle.get(), 0) == WAIT_TIMEOUT;
+    }
+    bool valid(const Change& c, std::vector<uint8_t>& now) const
+    {
+        now.resize(c.before.size());
+        if (!read(c.address, now.data(), now.size())) {
+            return false;
         }
-
-        uint8_t* regionStart = static_cast<uint8_t*>(memInfo.BaseAddress);
-        if (regionStart >= m_endAddr) {
-            break;
+        if (mode == Mode::Manager) {
+            return manager(now.data(), layout);
         }
-
-        bool isWritable = (memInfo.State == MEM_COMMIT) && !(memInfo.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
-            (memInfo.Protect & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE));
-
-        if (isWritable && !m_result.found) {
-            size_t regionSize = memInfo.RegionSize;
-
-            if (regionStart + regionSize > m_endAddr) {
-                regionSize = m_endAddr - regionStart;
-                if (regionSize == 0) {
-                    break;
-                }
+        return now == c.before || now == c.after;
+    }
+    bool write(Change& c, const std::vector<uint8_t>& target)
+    {
+        const auto addr = c.address + c.offset;
+        const auto value = target.data() + c.offset;
+        uint8_t buf[4] = {};
+        return ProcessManager::writeMemory(handle.get(), addr, value, c.width) && read(addr, buf, c.width) &&
+               !std::memcmp(buf, value, c.width);
+    }
+    bool rollback()
+    {
+        bool ok = true;
+        for (auto it = changes.rbegin(); it != changes.rend() && live(); ++it) {
+            auto& c = *it;
+            if (!c.owned) {
+                continue;
             }
-
-            size_t offset = 0;
-            while (offset < regionSize && !m_scanner->shouldStop()) {
-                size_t chunkSize = std::min(Constants::MEMORY_CHUNK_SIZE, regionSize - offset);
-                SIZE_T bytesRead;
-
-                if (ReadProcessMemory(m_process, regionStart + offset, buffer.data(), chunkSize, &bytesRead) && bytesRead > 0) {
-                    if (!m_result.found && bytesRead >= matcher.getPatternSize()) {
-                        size_t foundPos = matcher.search(buffer.data(), bytesRead);
-                        if (foundPos != SIZE_MAX) {
-                            m_result = {m_threadId, reinterpret_cast<uintptr_t>(regionStart) + offset + foundPos, true};
-                            qDebug() << "[LOG] Found pattern at" << Qt::hex << m_result.address;
-                            return;
+            std::vector<uint8_t> now;
+            if (!valid(c, now)) {
+                continue;
+            }
+            if (!std::memcmp(now.data() + c.offset, c.after.data() + c.offset, c.width) && !write(c, c.before)) {
+                ok = false;
+                continue;
+            }
+            c.owned = false;
+        }
+        if (ok || !live()) {
+            changes.clear();
+        }
+        return ok || !live();
+    }
+    State locate(const std::function<bool()>& cancel)
+    {
+        const size_t count = gates ? gates->size() : 1;
+        std::vector<Change> found(count);
+        std::vector<uint8_t> buf(chunk + overlap);
+        MEMORY_BASIC_INFORMATION region{};
+        for (uintptr_t addr = 0;
+             !cancel() && VirtualQueryEx(handle.get(), reinterpret_cast<void*>(addr), &region, sizeof region);) {
+            uintptr_t start = reinterpret_cast<uintptr_t>(region.BaseAddress);
+            addr = start + region.RegionSize;
+            if (addr <= start) {
+                break;
+            }
+            if (region.State != MEM_COMMIT || region.Type != MEM_PRIVATE || region.Protect != PAGE_READWRITE) {
+                continue;
+            }
+            for (uintptr_t base = start; base < addr && !cancel(); base += chunk) {
+                size_t size = std::min<size_t>(buf.size(), addr - base);
+                if (!read(base, buf.data(), size)) {
+                    continue;
+                }
+                for (size_t i = 0; i < size && i < chunk;) {
+                    size_t index = 0, length = 0, offset = 0, width = 1;
+                    Word value = 1;
+                    if (mode == Mode::Detector3531) {
+                        if (i + detectorSize > size) {
+                            break;
                         }
+                        if (!detector3531(buf.data() + i)) {
+                            i += 8;
+                            continue;
+                        }
+                        length = detectorSize;
+                        offset = vectorHeader + propertyIndex * sizeof(Word);
+                        width = sizeof(Word);
+                        value = 0;
+                    } else if (gates) {
+                        if (i + 8 > size) {
+                            break;
+                        }
+                        if (word(buf.data() + i) != 1) {
+                            i += 8;
+                            continue;
+                        }
+                        auto n = word(buf.data() + i + 4);
+                        while (index < count && (*gates)[index].length != n) {
+                            ++index;
+                        }
+                        if (index == count || i + 8 + 4 * n > size ||
+                            !fingerprint(buf.data() + i + 8, (*gates)[index])) {
+                            i += 8;
+                            continue;
+                        }
+                        const Gate& g = (*gates)[index];
+                        length = 8 + 4 * n;
+                        offset = 8 + 4 * g.operand;
+                        width = 4;
+                        value = g.value;
+                    } else {
+                        for (Layout candidate : {Layout(currentTypes), Layout(earlyTypes), Layout(steam49Types)}) {
+                            if (candidate.bytes() <= size - i && manager(buf.data() + i, candidate)) {
+                                layout = candidate;
+                                length = candidate.bytes();
+                                break;
+                            }
+                        }
+                        if (!length) {
+                            i += 8;
+                            continue;
+                        }
+                        offset = devAutoplay;
                     }
+                    auto& c = found[index];
+                    if (c.address && c.address != base + i) {
+                        return State::Ambiguous;
+                    }
+                    c.address = base + i;
+                    c.offset = offset;
+                    c.width = width;
+                    c.before.assign(buf.begin() + i, buf.begin() + i + length);
+                    c.after = c.before;
+                    std::memcpy(c.after.data() + offset, &value, width);
+                    i += 8;
                 }
-                offset += chunkSize;
             }
         }
-        address = static_cast<uint8_t*>(memInfo.BaseAddress) + memInfo.RegionSize;
+        if (cancel()) {
+            return State::Waiting;
+        }
+        for (const auto& c : found) {
+            if (!c.address) {
+                return State::Waiting;
+            }
+        }
+        changes = std::move(found);
+        return State::Active;
+    }
+    State apply(const std::function<bool()>& cancel)
+    {
+        if (!live()) {
+            return State::Closed;
+        }
+        if (mode == Mode::Unknown) {
+            return State::Unsupported;
+        }
+        if (changes.empty()) {
+            auto state = locate(cancel);
+            if (state != State::Active) {
+                return state;
+            }
+        }
+        for (auto& c : changes) {
+            std::vector<uint8_t> now;
+            if (cancel() || !valid(c, now)) {
+                return rollback() ? State::Waiting : State::Error;
+            }
+            const auto& target = c.after;
+            if (!std::memcmp(now.data() + c.offset, target.data() + c.offset, c.width)) {
+                continue;
+            }
+            c.owned = true;
+            if (!write(c, target)) {
+                rollback();
+                return State::Error;
+            }
+        }
+        return State::Active;
+    }
+};
+
+AutoplaySession::AutoplaySession(ProcessHandle handle, PackProfile::Profile profile, int field)
+    : m_data(std::make_unique<Data>())
+{
+    m_data->handle = std::move(handle);
+    using PackProfile::Profile;
+
+    switch (profile) {
+        case Profile::Legacy:
+        case Profile::LegacyOnly:
+            m_data->label = "Legacy";
+            if (profile == Profile::Legacy) {
+                m_data->gates = &legacy;
+            }
+            break;
+        case Profile::HeartDemo:
+        case Profile::NoteDetectorDemo:
+        case Profile::DemoOnly:
+            m_data->label = "Demo";
+            if (profile != Profile::DemoOnly) {
+                m_data->gates = profile == Profile::HeartDemo ? &heartDemo : &noteDetectorDemo;
+            }
+            break;
+        case Profile::Manager:
+        case Profile::Detector:
+        case Profile::ReleaseOnly:
+            m_data->label = "Release";
+            if (profile == Profile::Manager && field >= 0 && field < 3) {
+                m_data->devAutoplay = field * 24 + 8;
+                m_data->mode = Mode::Manager;
+            } else if (profile == Profile::Detector) {
+                m_data->mode = Mode::Detector3531;
+            }
+            break;
+        default:
+            break;
+    }
+
+    if (m_data->gates) {
+        m_data->mode = Mode::Script;
     }
 }
 
-void MemoryScanner::WorkerThread::run()
+AutoplaySession::~AutoplaySession()
 {
-    if (m_isAutoplay) {
-        m_scanner->runAutoplay();
-    } else {
-        m_scanner->scanMemory();
-    }
+    restore();
+}
+QString AutoplaySession::version() const
+{
+    return m_data->label;
+}
+AutoplaySession::State AutoplaySession::poll(const std::function<bool()>& cancel)
+{
+    return m_data->apply(cancel);
+}
+bool AutoplaySession::restore()
+{
+    return m_data->rollback();
 }
 
 MemoryScanner::MemoryScanner(QObject *parent)
@@ -80,22 +402,13 @@ MemoryScanner::MemoryScanner(QObject *parent)
     , m_status("Made by Amphibi")
     , m_gameVersion("Not Detected")
     , m_connectionStatus("")
-    , m_shouldStop(false)
-    , m_gameWasClosed(false)
-    , m_lastPid(0)
-    , m_addressesValid(false)
-    , m_completedScans(0)
-    , m_config(std::make_unique<ConfigManager>())
-    , m_configLoaded(false)
+    , m_generation(0)
 {
-    qRegisterMetaType<quintptr>("quintptr");
-    m_addresses.fill(0);
 }
 
 MemoryScanner::~MemoryScanner()
 {
     stop();
-    cleanup();
 }
 
 bool MemoryScanner::isScanning() const
@@ -121,81 +434,6 @@ QString MemoryScanner::gameVersion() const
 QString MemoryScanner::connectionStatus() const
 {
     return m_connectionStatus;
-}
-
-bool MemoryScanner::shouldStop() const
-{
-    return m_shouldStop;
-}
-
-bool MemoryScanner::loadConfig()
-{
-    QString configPath = QDir(QCoreApplication::applicationDirPath()).filePath(Constants::CONFIG_FILENAME);
-
-    if (!QFile::exists(configPath)) {
-        qDebug() << "[LOG] Config file does not exist:" << configPath;
-        m_configLoaded = false;
-        return false;
-    }
-
-    if (m_config->loadFromFile(configPath)) {
-        qDebug() << "[LOG] Successfully loaded configurations";
-        m_configLoaded = true;
-        return true;
-    } else {
-        qDebug() << "[ERROR] Failed to load configuration:" << m_config->getLastError();
-        m_configLoaded = false;
-        return false;
-    }
-}
-
-bool MemoryScanner::isConfigFileExists() const
-{
-    QString configPath = QDir(QCoreApplication::applicationDirPath()).filePath(Constants::CONFIG_FILENAME);
-    return QFile::exists(configPath);
-}
-
-void MemoryScanner::toggle()
-{
-    switch (m_state) {
-        case State::Idle:
-            m_gameWasClosed = false;
-
-            if (m_addressesValid) {
-                DWORD currentPid = ProcessManager::getProcessId(Constants::GAME_PROCESS_NAME);
-                if (currentPid != 0 && currentPid == m_lastPid) {
-                    startAutoplay();
-                    return;
-                } else {
-                    m_addressesValid = false;
-                    m_addresses.fill(0);
-                }
-            }
-
-            m_configLoaded = false;
-            emit updateCheckStarted();
-            break;
-
-        case State::Scanning:
-        case State::Autoplay:
-            stop();
-            break;
-    }
-}
-
-void MemoryScanner::onUpdateDone()
-{
-    if (m_state == State::Idle) {
-        if (loadConfig()) {
-            startScan();
-        } else {
-            if (!isConfigFileExists()) {
-                updateStatus("Config file not found");
-            } else {
-                updateStatus("Config load failed");
-            }
-        }
-    }
 }
 
 void MemoryScanner::setState(State newState)
@@ -240,335 +478,160 @@ void MemoryScanner::updateGameVersion(const QString& version)
     }
 }
 
-void MemoryScanner::startScan()
+void MemoryScanner::toggle()
 {
-    cleanup();
-    setState(State::Scanning);
-    m_shouldStop = false;
+    bool enabled = m_state == State::Idle;
+    stop();
+    setState(enabled ? State::Scanning : State::Idle);
 
-    m_worker = std::make_unique<WorkerThread>(this, false);
-    connect(m_worker.get(), &QThread::finished, this, [this]() {
-        QTimer::singleShot(0, this, [this]() {
-            cleanup();
-        });
-    });
-    m_worker->start();
+    if (!enabled) {
+        updateStatus("Made by Amphibi");
+    }
+
+    startScan(enabled);
+
+    if (enabled && !QCoreApplication::arguments().contains("--offline")) {
+        emit updateCheckStarted();
+    }
 }
 
-void MemoryScanner::startAutoplay()
+void MemoryScanner::onUpdateDone()
 {
-    cleanup();
-    setState(State::Autoplay);
-    m_shouldStop = false;
+}
 
-    m_worker = std::make_unique<WorkerThread>(this, true);
-    connect(m_worker.get(), &QThread::finished, this, [this]() {
-        QTimer::singleShot(0, this, [this]() {
-            cleanup();
-        });
-    });
+void MemoryScanner::startScan(bool enabled)
+{
+    quint64 session = m_generation;
+    m_worker.reset(QThread::create([this, session, enabled] { monitor(session, enabled); }));
     m_worker->start();
 }
 
 void MemoryScanner::stop()
 {
-    if (m_state == State::Idle) {
-        return;
-    }
+    ++m_generation;
 
-    if (m_state == State::Autoplay) {
-        auto processHandle = ProcessManager::openProcess(Constants::GAME_PROCESS_NAME,
-            PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_QUERY_INFORMATION);
-        HANDLE process = processHandle.get();
-        if (process) {
-            if (m_addressesValid && m_addresses[0] != 0) {
-                int autoplayValue = 0;
-                SIZE_T bytesWritten;
-                WriteProcessMemory(process, reinterpret_cast<LPVOID>(m_addresses[0]),
-                    &autoplayValue, sizeof(autoplayValue), &bytesWritten);
-            }
-        }
-    }
-
-    m_shouldStop = true;
-    setState(State::Idle);
-
-    if (!m_gameWasClosed) {
-        updateStatus("Made by Amphibi");
-    }
-
-    for (auto& thread : m_scanThreads) {
-        if (thread && thread->isRunning()) {
-            thread->quit();
-            if (!thread->wait(Constants::THREAD_QUIT_TIMEOUT)) {
-                thread->terminate();
-                thread->wait(Constants::THREAD_TERMINATE_TIMEOUT);
-            }
-        }
-    }
-}
-
-void MemoryScanner::cleanup()
-{
     if (m_worker) {
-        if (m_worker->isRunning()) {
-            m_shouldStop = true;
-            m_worker->quit();
-            if (!m_worker->wait(Constants::THREAD_QUIT_TIMEOUT)) {
-                m_worker->terminate();
-                m_worker->wait(Constants::THREAD_TERMINATE_TIMEOUT);
-            }
-        }
+        m_worker->requestInterruption();
+        m_worker->wait();
         m_worker.reset();
     }
 }
 
-void MemoryScanner::scanMemory()
+void MemoryScanner::monitor(quint64 session, bool enabled)
 {
-    m_processHandle = ProcessManager::openProcess(Constants::GAME_PROCESS_NAME,
-        PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_QUERY_INFORMATION);
-
-    if (!m_processHandle.get()) {
-        QTimer::singleShot(0, this, [this]() {
-            updateStatus("Game not found");
-            updateGameVersion("Not Detected");
-            setState(State::Idle);
-        });
-        return;
-    }
-
-    m_lastPid = ProcessManager::getProcessId(Constants::GAME_PROCESS_NAME);
-    m_gameWasClosed = false;
-
-    QTimer::singleShot(0, this, [this]() {
-        updateStatus("Getting game version");
-    });
-
-    QString processVersion = ProcessManager::computeProcessMD5(m_lastPid);
-    qDebug() << "[LOG] Process MD5:" << processVersion;
-
-    if (processVersion.isEmpty()) {
-        QTimer::singleShot(0, this, [this]() {
-            updateStatus("Failed to get version");
-            setState(State::Idle);
-        });
-        return;
-    }
-
-    auto config = m_config->getVersionConfig(processVersion);
-    if (!config.has_value()) {
-        QTimer::singleShot(0, this, [this]() {
-            updateStatus("Version isn't supported");
-            setState(State::Idle);
-        });
-        return;
-    }
-
-    m_currentConfig = config.value();
-
-    QTimer::singleShot(0, this, [this]() {
-        updateGameVersion(m_currentConfig.displayName);
-        updateStatus("Starting parallel scan...");
-    });
-
-    if (m_shouldStop) {
-        return;
-    }
-
-    parallelScan(m_currentConfig);
-}
-
-void MemoryScanner::parallelScan(const VersionConfig& config)
-{
-    SYSTEM_INFO sysInfo;
-    GetSystemInfo(&sysInfo);
-
-    uint8_t* memStart = static_cast<uint8_t*>(sysInfo.lpMinimumApplicationAddress);
-    uint8_t* memEnd = static_cast<uint8_t*>(sysInfo.lpMaximumApplicationAddress);
-
-    uintptr_t totalRange = reinterpret_cast<uintptr_t>(memEnd) - reinterpret_cast<uintptr_t>(memStart);
-    uintptr_t regionSize = totalRange / Constants::NUM_SEARCH_THREADS;
-
-    m_scanThreads.clear();
-    m_scanThreads.reserve(Constants::NUM_SEARCH_THREADS);
-    m_completedScans = 0;
-    m_addresses.fill(0);
-
-    for (int i = 0; i < Constants::NUM_SEARCH_THREADS; ++i) {
-        uint8_t* start = memStart + (i * regionSize);
-        uint8_t* end = (i == Constants::NUM_SEARCH_THREADS - 1) ? memEnd : start + regionSize;
-
-        auto thread = std::make_unique<MemoryRegionScanThread>(this, m_processHandle.get(), config, start, end, i);
-        connect(thread.get(), &QThread::finished, this, [this, thread = thread.get()]() {
-            regionComplete(thread, m_currentConfig);
-        });
-
-        thread->start();
-        m_scanThreads.push_back(std::move(thread));
-    }
-}
-
-void MemoryScanner::regionComplete(MemoryRegionScanThread* completedThread, const VersionConfig& config)
-{
-    QMutexLocker locker(&m_mutex);
-
-    m_completedScans++;
-    auto result = completedThread->getResult();
-
-    if (result.found && m_addresses[0] == 0) {
-        m_addresses[0] = result.address;
-        m_addresses[1] = result.address - config.isPlayingOffset;
-        m_addresses[2] = result.address - config.timeOffset;
-
-        qDebug() << "[LOG] Found addresses"
-            << "| Autoplay:" << Qt::hex << m_addresses[0]
-            << "| IsPlaying:" << Qt::hex << m_addresses[1]
-            << "| Time:" << Qt::hex << m_addresses[2];
-    }
-
-    if (m_completedScans >= Constants::NUM_SEARCH_THREADS) {
-        QTimer::singleShot(0, this, [this]() {
-            allRegionsComplete();
-        });
-    }
-}
-
-void MemoryScanner::allRegionsComplete()
-{
-    for (auto& thread : m_scanThreads) {
-        if (thread && thread->isRunning()) {
-            thread->quit();
-            thread->wait(Constants::THREAD_TERMINATE_TIMEOUT);
+    using Result = AutoplaySession::State;
+    auto cancel = [] { return QThread::currentThread()->isInterruptionRequested(); };
+    QString last;
+    auto publish = [&](bool active, QString message, QString version) {
+        if (last == message + version) {
+            return;
         }
-    }
-    m_scanThreads.clear();
+        last = message + version;
+        QTimer::singleShot(0, this, [this, session, enabled, active, message, version] {
+            if (session != m_generation) {
+                return;
+            }
 
-    if (m_shouldStop) {
-        setState(State::Idle);
-        updateStatus("Made by Amphibi");
-        return;
-    }
+            updateGameVersion(version.isEmpty() ? "Not Detected" : version);
+            setState(!enabled ? State::Idle : active ? State::Autoplay : State::Scanning);
+            updateStatus(!enabled ? "Made by Amphibi" : active ? "Autoplay is active" : "Waiting for a game");
 
-    DWORD currentPid = ProcessManager::getProcessId(Constants::GAME_PROCESS_NAME);
-    if (currentPid == 0 || currentPid != m_lastPid) {
-        m_addressesValid = false;
-        m_gameWasClosed = true;
-        setState(State::Idle);
-        updateStatus("Game was closed");
-        return;
-    }
-
-    if (m_addresses[0] != 0) {
-        qDebug() << "[LOG] Pattern scanning completed successfully";
-        m_addressesValid = true;
-
-        setState(State::Autoplay);
-        m_worker = std::make_unique<WorkerThread>(this, true);
-        connect(m_worker.get(), &QThread::finished, this, [this]() {
-            QTimer::singleShot(0, this, [this]() {
-                cleanup();
-            });
+            if (QCoreApplication::arguments().contains("--diagnostics")) {
+                qInfo().noquote() << message << m_gameVersion << m_status;
+            }
         });
-        m_worker->start();
-    } else {
-        qDebug() << "[LOG] Pattern not found in any memory region";
-        m_addressesValid = false;
-        setState(State::Idle);
-        updateStatus("Addresses not found");
-    }
-}
-
-void MemoryScanner::runAutoplay()
-{
-    auto processHandle = ProcessManager::openProcess(Constants::GAME_PROCESS_NAME,
-        PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_QUERY_INFORMATION);
-    HANDLE process = processHandle.get();
-    if (!process) {
-        QTimer::singleShot(0, this, [this]() {
-            setState(State::Idle);
-            updateStatus("Game not found");
-            updateGameVersion("Not Detected");
-        });
-        return;
-    }
-
-    QTimer::singleShot(0, this, [this]() {
-        updateStatus("Autoplay is active");
-    });
-
-    const uintptr_t autoplayAddr = m_addresses[0];
-    const uintptr_t isPlayingAddr = m_addresses[1];
-    const uintptr_t timeAddr = m_addresses[2];
-
-    uint8_t prev_isPlaying = 0;
-
-    while (!m_shouldStop && m_state == State::Autoplay) {
-        if (!ProcessManager::isProcessRunning(process)) {
-            QTimer::singleShot(0, this, [this]() {
-                m_gameWasClosed = true;
-                setState(State::Idle);
-                updateStatus("Game was closed");
-                updateGameVersion("Not Detected");
-            });
-            m_addressesValid = false;
-            break;
+    };
+    auto delay = [&](int ms) {
+        for (int i = 0; i < ms && !cancel(); i += 20) {
+            QThread::msleep(20);
+        }
+    };
+    while (!cancel()) {
+        DWORD pid = ProcessManager::getProcessId("BeatBanger.exe");
+        if (!pid) {
+            pid = ProcessManager::getProcessId("Beat_Banger.exe");
+        }
+        if (!pid) {
+            publish(false, "Waiting for a game", {});
+            if (!enabled) {
+                return;
+            }
+            delay(500);
+            continue;
+        }
+        ProcessHandle h(OpenProcess(SYNCHRONIZE | (enabled ? PROCESS_QUERY_INFORMATION | PROCESS_VM_READ |
+                                                                 PROCESS_VM_WRITE | PROCESS_VM_OPERATION
+                                                           : PROCESS_QUERY_LIMITED_INFORMATION),
+                                    FALSE, pid));
+        if (!h) {
+            publish(false, "Cannot open game", {});
+            delay(1000);
+            continue;
         }
 
-        DWORD currentPid = ProcessManager::getProcessId(Constants::GAME_PROCESS_NAME);
-        if (currentPid != m_lastPid) {
-            QTimer::singleShot(0, this, [this]() {
-                m_gameWasClosed = true;
-                setState(State::Idle);
-                updateStatus("Game was closed");
-            });
-            m_addressesValid = false;
-            break;
+        const auto exe = ProcessManager::imagePath(h.get());
+        if (exe.isEmpty()) {
+            delay(120);
+            continue;
+        }
+        int field = -1;
+        const auto profile = PackProfile::detect(exe, field);
+        HANDLE process = h.get();
+        AutoplaySession game(std::move(h), profile, field);
+        const QString name = game.version();
+        if (!enabled) {
+            publish(false, "Autoplay off", name);
+            while (!cancel() && WaitForSingleObject(process, 0) == WAIT_TIMEOUT) {
+                delay(200);
+            }
+            continue;
         }
 
-        uint8_t isPlaying = 0;
-        double time = 0.0;
-
-        SIZE_T bytesRead;
-        if (ReadProcessMemory(process, reinterpret_cast<LPCVOID>(isPlayingAddr), &isPlaying,
-            sizeof(isPlaying), &bytesRead) && bytesRead == sizeof(isPlaying) &&
-            ReadProcessMemory(process, reinterpret_cast<LPCVOID>(timeAddr), &time,
-            sizeof(time), &bytesRead) && bytesRead == sizeof(time)) {
-
-            int autoplayValue = 0;
-            if (m_gameVersion == "1.311") {
-                if (isPlaying == 1 && prev_isPlaying == 0) {
-                    QThread::msleep(550);
+        int fastRetries = 6;
+        while (!cancel()) {
+            auto state = game.poll(cancel);
+            if (state == Result::Closed) {
+                break;
+            }
+            switch (state) {
+                case Result::Active:
+                    publish(true, "Autoplay is active", name);
+                    break;
+                case Result::Ready:
+                    publish(true, "Autoplay is active", name);
+                    break;
+                case Result::Waiting:
+                    publish(false, "Waiting for level", name);
+                    break;
+                case Result::Ambiguous:
+                    publish(false, "Waiting for scene", name);
+                    break;
+                case Result::Unsupported:
+                    publish(false, "Unknown build", name);
+                    break;
+                case Result::Error:
+                    publish(false, "Memory unavailable", name);
+                    break;
+                default:
+                    break;
+            }
+            if (state == Result::Active || state == Result::Ready) {
+                fastRetries = 12;
+                delay(40);
+            } else if (state == Result::Waiting) {
+                delay(fastRetries > 0 ? 80 : 400);
+                if (fastRetries > 0) {
+                    --fastRetries;
                 }
-                autoplayValue = (isPlaying == 1);
             } else {
-                autoplayValue = (isPlaying == 1 && time > 0.0);
+                delay(1000);
             }
-
-            SIZE_T bytesWritten;
-            WriteProcessMemory(process, reinterpret_cast<LPVOID>(autoplayAddr),
-                &autoplayValue, sizeof(autoplayValue), &bytesWritten);
         }
-
-        for (int i = 0; i < Constants::AUTOPLAY_CHECK_INTERVAL && !m_shouldStop && m_state == State::Autoplay; ++i) {
-            QThread::msleep(1);
+        enabled = false;
+        last.clear();
+        if (!game.restore() && WaitForSingleObject(process, 0) != WAIT_OBJECT_0) {
+            publish(false, "Restore failed", name);
+            return;
         }
-
-        prev_isPlaying = isPlaying;
-    }
-
-    if (m_addressesValid && m_addresses[0] != 0) {
-        int autoplayValue = 0;
-        SIZE_T bytesWritten;
-        WriteProcessMemory(process, reinterpret_cast<LPVOID>(m_addresses[0]),
-            &autoplayValue, sizeof(autoplayValue), &bytesWritten);
-    }
-
-    if (m_state != State::Idle) {
-        QTimer::singleShot(0, this, [this]() {
-            setState(State::Idle);
-            if (!m_gameWasClosed) {
-                updateStatus("Made by Amphibi");
-            }
-        });
     }
 }

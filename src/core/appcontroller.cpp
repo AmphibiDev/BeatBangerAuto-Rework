@@ -12,10 +12,7 @@ AppController::AppController(MemoryScanner* scanner, UpdateManager* updateManage
 void AppController::setupConnections()
 {
     connect(m_scanner, &MemoryScanner::updateCheckStarted, this, &AppController::onUpdateCheckRequested);
-    connect(m_updateManager, &UpdateManager::updateStatus, this, &AppController::onUpdateStatusChanged);
-    connect(m_updateManager, &UpdateManager::configUpdated, this, &AppController::onConfigUpdateCompleted);
-    connect(m_updateManager, &UpdateManager::configUpToDate, this, &AppController::onConfigUpToDate);
-    connect(m_updateManager, &UpdateManager::useLocalConfig, this, &AppController::onUseLocalConfig);
+    connect(m_updateManager, &UpdateManager::updateCheckFinished, this, &AppController::handleUpdateFinished);
 }
 
 void AppController::onUpdateCheckRequested()
@@ -25,26 +22,6 @@ void AppController::onUpdateCheckRequested()
     }
     m_isUpdating = true;
     m_updateManager->checkForUpdates();
-}
-
-void AppController::onUpdateStatusChanged(const QString& status)
-{
-    m_scanner->updateConnectionStatus(status);
-}
-
-void AppController::onConfigUpdateCompleted()
-{
-    handleUpdateFinished();
-}
-
-void AppController::onConfigUpToDate()
-{
-    handleUpdateFinished();
-}
-
-void AppController::onUseLocalConfig()
-{
-    handleUpdateFinished();
 }
 
 void AppController::handleUpdateFinished()

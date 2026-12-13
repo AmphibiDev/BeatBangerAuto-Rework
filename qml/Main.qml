@@ -55,7 +55,7 @@ ApplicationWindow {
 
         Text {
             width: parent.width
-            text: scanner ? ("Game Version: " + scanner.gameVersion) : ""
+            text: "Game Version: " + (scanner ? scanner.gameVersion : "Not Detected")
             font {
                 pixelSize: 12
                 bold: false
@@ -66,53 +66,6 @@ ApplicationWindow {
             wrapMode: Text.Wrap
         }
 
-        ConnectionStatus {
-            width: parent.width
-        }
-    }
-
-    component ConnectionStatus: Text {
-        text: scanner ? scanner.connectionStatus : ""
-        font {
-            pixelSize: 12
-            bold: false
-        }
-        horizontalAlignment: Text.AlignLeft
-        verticalAlignment: Text.AlignVCenter
-        color: "#888888"
-        wrapMode: Text.Wrap
-        visible: opacity > 0
-
-        property real targetOpacity: 0.0
-        opacity: targetOpacity
-
-        Behavior on opacity {
-            NumberAnimation {
-                duration: 400
-                easing.type: Easing.InOutQuad
-            }
-        }
-
-        Connections {
-            target: scanner
-            function onConnectionStatusChanged(status) {
-                if (status !== "") {
-                    targetOpacity = 1.0
-                    fadeTimer.restart()
-                } else {
-                    targetOpacity = 0.0
-                }
-            }
-        }
-
-        Timer {
-            id: fadeTimer
-            interval: 3000
-            repeat: false
-            onTriggered: {
-                parent.targetOpacity = 0.0
-            }
-        }
     }
 
     component ControlButton: Item {

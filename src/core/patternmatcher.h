@@ -1,7 +1,6 @@
 #ifndef PATTERNMATCHER_H
 #define PATTERNMATCHER_H
 
-// STL includes
 #include <cstddef>
 #include <cstdint>
 #include <array>
@@ -24,4 +23,4 @@ private:
     size_t m_patternSize;
 };
 
-#endif // PATTERNMATCHER_H
+#endif

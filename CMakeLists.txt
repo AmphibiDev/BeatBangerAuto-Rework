@@ -1,12 +1,24 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.18)
 
-project(BeatBangerAuto VERSION 1.0 LANGUAGES CXX)
+project(BeatBangerAuto VERSION 0.7 LANGUAGES C CXX)
 
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -s -static -static-libgcc -static-libstdc++")
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTORCC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Quick Widgets)
+
+include(FetchContent)
+FetchContent_Declare(zstd
+    URL https://codeload.github.com/facebook/zstd/tar.gz/refs/tags/v1.5.7
+    URL_HASH SHA256=37d7284556b20954e56e1ca85b80226768902e2edabd3b649e9e72c0c9012ee3
+    SOURCE_SUBDIR lib
+)
+FetchContent_MakeAvailable(zstd)
+file(GLOB ZSTD_SOURCES "${zstd_SOURCE_DIR}/lib/common/*.c" "${zstd_SOURCE_DIR}/lib/decompress/*.c")
+add_library(BeatBangerZstd STATIC ${ZSTD_SOURCES})
+target_include_directories(BeatBangerZstd PUBLIC "${zstd_SOURCE_DIR}/lib")
+target_compile_definitions(BeatBangerZstd PRIVATE ZSTD_DISABLE_ASM)
 
 qt_standard_project_setup(REQUIRES 6.8)
 
@@ -38,17 +50,12 @@ qt_add_qml_module(BeatBangerAuto
         resources/resources.qrc
 )
 
-add_custom_command(TARGET BeatBangerAuto POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_SOURCE_DIR}/config.json"
-        $<TARGET_FILE_DIR:BeatBangerAuto>
-)
-
 set_target_properties(BeatBangerAuto PROPERTIES
     WIN32_EXECUTABLE TRUE
 )
 
 target_link_libraries(BeatBangerAuto
+    PRIVATE BeatBangerZstd
     PRIVATE Qt6::Quick
     PRIVATE Qt6::Widgets
 )

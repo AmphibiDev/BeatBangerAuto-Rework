@@ -1,14 +1,12 @@
 #ifndef APPCONTROLLER_H
 #define APPCONTROLLER_H
 
-// Qt includes
 #include <QObject>
 #include <QString>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 
-// Project includes
 #include "memoryscanner.h"
 #include "../utils/updatemanager.h"
 
@@ -22,10 +20,6 @@ public:
 
 private slots:
     void onUpdateCheckRequested();
-    void onUpdateStatusChanged(const QString& status);
-    void onConfigUpdateCompleted();
-    void onConfigUpToDate();
-    void onUseLocalConfig();
 
 private:
     void setupConnections();
@@ -36,4 +30,4 @@ private:
     bool m_isUpdating;
 };
 
-#endif // APPCONTROLLER_H
+#endif

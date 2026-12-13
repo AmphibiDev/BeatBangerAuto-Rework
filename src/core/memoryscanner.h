@@ -1,33 +1,26 @@
 #ifndef MEMORYSCANNER_H
 #define MEMORYSCANNER_H
 
-// Qt includes
 #include <QObject>
 #include <QString>
 #include <QThread>
-#include <QMutex>
 #include <QTimer>
 #include <QFile>
 #include <QDir>
 #include <QCoreApplication>
 #include <QDebug>
 
-// STL includes
 #include <vector>
 #include <array>
 #include <memory>
 #include <algorithm>
 
-// System includes
 #include <windows.h>
 
-// Project includes
 #include "patternmatcher.h"
 #include "../utils/configmanager.h"
 #include "../utils/constants.h"
 #include "../platform/windows/processmanager.h"
-
-class UpdateManager;
 
 class MemoryScanner : public QObject
 {
@@ -63,77 +56,19 @@ signals:
 private:
     enum class State { Idle, Scanning, Autoplay };
 
-    struct PatternSearchResult {
-        int threadId;
-        uintptr_t address;
-        bool found;
-    };
-
-    class MemoryRegionScanThread : public QThread {
-    public:
-        MemoryRegionScanThread(MemoryScanner* scanner, HANDLE process,
-                                 const VersionConfig& config, uint8_t* startAddr,
-                                 uint8_t* endAddr, int threadId);
-        PatternSearchResult getResult() const { return m_result; }
-    protected:
-        void run() override;
-    private:
-        MemoryScanner* m_scanner;
-        HANDLE m_process;
-        VersionConfig m_config;
-        uint8_t* m_startAddr;
-        uint8_t* m_endAddr;
-        int m_threadId;
-        PatternSearchResult m_result;
-    };
-
-    class WorkerThread : public QThread {
-    public:
-        WorkerThread(MemoryScanner* scanner, bool isAutoplay = false)
-            : m_scanner(scanner), m_isAutoplay(isAutoplay) {}
-    protected:
-        void run() override;
-    private:
-        MemoryScanner* m_scanner;
-        bool m_isAutoplay;
-    };
-
     void setState(State newState);
     void updateStatus(const QString& status);
     void updateGameVersion(const QString& version);
-    void startScan();
-    void startAutoplay();
+    void startScan(bool enabled);
     void stop();
-    void cleanup();
-    void parallelScan(const VersionConfig& config);
-    void regionComplete(MemoryRegionScanThread* thread, const VersionConfig& config);
-    void allRegionsComplete();
-    bool shouldStop() const;
-    void scanMemory();
-    void runAutoplay();
-    bool loadConfig();
-    bool isConfigFileExists() const;
+    void monitor(quint64 session, bool enabled);
 
     State m_state;
     QString m_status;
     QString m_gameVersion;
     QString m_connectionStatus;
-    bool m_shouldStop;
-    bool m_gameWasClosed;
-    bool m_addressesValid;
-    bool m_configLoaded;
-    
-    DWORD m_lastPid;
-    std::array<uintptr_t, 3> m_addresses;
-    
-    std::unique_ptr<WorkerThread> m_worker;
-    std::vector<std::unique_ptr<MemoryRegionScanThread>> m_scanThreads;
-    QMutex m_mutex;
-    int m_completedScans;
-    ProcessHandle m_processHandle;
-
-    std::unique_ptr<ConfigManager> m_config;
-    VersionConfig m_currentConfig;
+    quint64 m_generation;
+    std::unique_ptr<QThread> m_worker;
 };
 
-#endif // MEMORYSCANNER_H
+#endif

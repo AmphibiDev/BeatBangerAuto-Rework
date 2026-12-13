@@ -1,13 +1,10 @@
 #ifndef PROCESSMANAGER_H
 #define PROCESSMANAGER_H
 
-// Qt includes
 #include <QString>
-#include <QCryptographicHash>
 #include <QFile>
 #include <QDebug>
 
-// System includes
 #include <windows.h>
 #include <psapi.h>
 #include <tlhelp32.h>
@@ -59,10 +56,10 @@ public:
     static bool readMemory(HANDLE process, uintptr_t address, void* buffer, size_t size);
     static bool writeMemory(HANDLE process, uintptr_t address, const void* buffer, size_t size);
     static void getSystemMemoryLimits(uint8_t*& minAddress, uint8_t*& maxAddress);
-    static QString computeProcessMD5(DWORD pid);
+    static QString imagePath(HANDLE process);
 
 private:
     ProcessManager() = delete;
 };
 
-#endif // PROCESSMANAGER_H
+#endif

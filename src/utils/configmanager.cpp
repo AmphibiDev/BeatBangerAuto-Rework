@@ -1,123 +1,272 @@
 #include "configmanager.h"
 
-bool ConfigManager::loadFromFile(const QString& configPath)
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QtEndian>
+#include <zstd.h>
+
+namespace PackProfile {
+static quint32 readWord(const QByteArray& bytes, qsizetype offset)
 {
-    m_versionConfigs.clear();
-    m_lastError.clear();
+    return qFromLittleEndian<quint32>(bytes.constData() + offset);
+}
 
-    QFile file(configPath);
-    if (!file.open(QIODevice::ReadOnly)) {
-        m_lastError = "Couldn't open config";
-        qDebug() << "[ERROR] Could not open config file";
-        return false;
+static int autoplayField(const QByteArray& data, qsizetype start, const QList<QByteArray>& names)
+{
+    auto identifier = [&](qsizetype offset) {
+        quint32 token = readWord(data, offset);
+        return (token & 255) == 130 ? names.value(token >> 8) : QByteArray();
+    };
+
+    int result = -1;
+    for (qsizetype pos = start; pos + 112 <= data.size(); ++pos) {
+        quint32 declaration = readWord(data, pos);
+        if (declaration != (128 | 70) && declaration != (128 | 69)) {
+            continue;
+        }
+        if (readWord(data, pos + 32) != declaration || readWord(data, pos + 64) != declaration ||
+            readWord(data, pos + 96) != declaration || identifier(pos + 104) != "gamemode") {
+            continue;
+        }
+
+        QList<QByteArray> fields;
+        for (int index = 0; index < 3; ++index) {
+            qsizetype offset = pos + index * 32;
+            if (identifier(offset + 24) != "bool") {
+                return -1;
+            }
+            fields.append(identifier(offset + 8));
+        }
+
+        if (result >= 0 || !fields.contains("devmode") || !fields.contains("testmode") ||
+            !fields.contains("dev_autoplay")) {
+            return -1;
+        }
+        result = fields.indexOf("dev_autoplay");
+    }
+    return result;
+}
+
+static QList<QByteArray> identifiers(const QByteArray& script, bool legacy, int* field)
+{
+    if (script.size() < 24 || !script.startsWith("GDSC")) {
+        return {};
     }
 
-    QByteArray jsonData = file.readAll();
-    file.close();
+    QByteArray data = script;
+    qsizetype offset = 24;
+    quint32 count = readWord(data, 8);
+    if (!legacy) {
+        quint32 size = readWord(script, 8);
+        if (size > 4194304) {
+            return {};
+        }
 
-    QJsonDocument doc = QJsonDocument::fromJson(jsonData);
-    if (!doc.isObject()) {
-        m_lastError = "Invalid JSON format";
-        qDebug() << "[ERROR] Invalid JSON format in config file";
-        return false;
+        if (size) {
+            data.resize(size);
+            if (ZSTD_decompress(data.data(), size, script.constData() + 12, script.size() - 12) != size) {
+                return {};
+            }
+        } else {
+            data = script.mid(12);
+        }
+
+        offset = readWord(script, 4) >= 101 ? 16 : 20;
+        if (data.size() < offset) {
+            return {};
+        }
+        count = readWord(data, 0);
     }
 
-    QJsonObject rootObj = doc.object();
-    if (rootObj.contains("configurations")) {
-        QJsonArray configurationsArray = rootObj["configurations"].toArray();
-        for (const QJsonValue& configValue : configurationsArray) {
-            QJsonObject configObj = configValue.toObject();
-            VersionConfig config;
+    if (count > 32768) {
+        return {};
+    }
 
-            if (!configObj.contains("md5_hashes")) {
-                qDebug() << "[WARNING] Version numbers missing for configuration";
-                continue;
-            }
-            QJsonArray hashArray = configObj["md5_hashes"].toArray();
-            for (const QJsonValue& md5Hash : hashArray) {
-                config.md5Hashes.append(md5Hash.toString());
-            }
+    QList<QByteArray> names;
+    int width = legacy ? 1 : 4;
+    for (quint32 i = 0; i < count; ++i) {
+        if (offset + 4 > data.size()) {
+            return {};
+        }
+        quint32 length = readWord(data, offset);
+        offset += 4;
+        if (length > 4096 || length * width > data.size() - offset) {
+            return {};
+        }
 
-            if (!configObj.contains("display_name")) {
-                qDebug() << "[WARNING] Display name missing for configuration";
-                continue;
-            }
-            config.displayName = configObj["display_name"].toString();
+        QByteArray name;
+        for (quint32 j = 0; j < length; ++j) {
+            quint32 value = legacy ? quint8(data[offset]) : readWord(data, offset);
+            offset += width;
+            value ^= legacy ? 0xb6u : 0xb6b6b6b6u;
+            name.append(value < 128 ? char(value) : '?');
+        }
+        while (name.endsWith(char(0))) {
+            name.chop(1);
+        }
+        names.append(name);
+    }
+    if (field && !legacy) {
+        *field = autoplayField(data, offset, names);
+    }
+    return names;
+}
 
-            if (!configObj.contains("autoplay")) {
-                qDebug() << "[WARNING] Autoplay pattern missing for configuration";
-                continue;
-            }
-            QJsonArray autoplayArray = configObj["autoplay"].toArray();
-            config.autoplayPattern = parseAutoplay(autoplayArray);
-            if (config.autoplayPattern.empty()) {
-                qDebug() << "[WARNING] Invalid autoplay pattern for configuration";
-                continue;
-            }
+static Profile inspect(QFile& file, int& field)
+{
+    if (!file.open(QIODevice::ReadOnly) || file.size() < 88) {
+        return Profile::Unknown;
+    }
+    const quint64 size = file.size();
+    quint64 base = 0;
+    if (file.read(4) != "GDPC") {
+        if (!file.seek(size - 12)) {
+            return Profile::Unknown;
+        }
+        auto tail = file.read(12);
+        if (tail.size() != 12 || !tail.endsWith("GDPC")) {
+            return Profile::Unknown;
+        }
+        auto length = qFromLittleEndian<quint64>(tail.constData());
+        if (length > size - 12 || length < 88) {
+            return Profile::Unknown;
+        }
+        base = size - 12 - length;
+    }
+    if (!file.seek(base)) {
+        return Profile::Unknown;
+    }
+    auto header = file.read(88);
+    if (header.size() != 88 || !header.startsWith("GDPC")) {
+        return Profile::Unknown;
+    }
+    auto format = qFromLittleEndian<quint32>(header.constData() + 4);
+    if (format < 1 || format > 4) {
+        return Profile::Unknown;
+    }
+    quint64 dir = 84, offsetBase = 0;
+    if (format >= 2) {
+        const auto flags = qFromLittleEndian<quint32>(header.constData() + 20);
+        if (flags != 2) {
+            return Profile::Unknown;
+        }
+        dir = format == 2 ? 96 : qFromLittleEndian<quint64>(header.constData() + 32);
+        const auto data = qFromLittleEndian<quint64>(header.constData() + 24);
+        if (data > size - base || dir > size - base) {
+            return Profile::Unknown;
+        }
+        offsetBase = base + data;
+    }
+    if (!file.seek(base + dir)) {
+        return Profile::Unknown;
+    }
+    auto countBytes = file.read(4);
+    if (countBytes.size() != 4) {
+        return Profile::Unknown;
+    }
+    const auto count = qFromLittleEndian<quint32>(countBytes.constData());
+    if (count > 200000) {
+        return Profile::Unknown;
+    }
+    QList<QByteArray> manager;
+    QList<QByteArray> detector;
+    bool hasManager = false;
+    bool hasDetector = false;
+    for (quint32 i = 0; i < count; ++i) {
+        auto lenBytes = file.read(4);
+        if (lenBytes.size() != 4) {
+            break;
+        }
+        auto len = qFromLittleEndian<quint32>(lenBytes.constData());
+        if (len > 4096) {
+            break;
+        }
+        auto name = file.read(len);
+        auto record = file.read(format == 1 ? 32 : 36);
+        if (record.size() != (format == 1 ? 32 : 36)) {
+            break;
+        }
+        while (name.endsWith('\0')) {
+            name.chop(1);
+        }
+        QByteArray scriptName = name.mid(name.lastIndexOf('/') + 1).toLower();
+        scriptName.replace("_", "");
 
-            if (!configObj.contains("is_playing_offset") || !configObj.contains("time_offset")) {
-                qDebug() << "[WARNING] Missing offsets for configuration";
-                continue;
-            }
-            config.isPlayingOffset = configObj["is_playing_offset"].toInt();
-            config.timeOffset = configObj["time_offset"].toInt();
+        bool isLegacy = format == 1 && scriptName == "notedetector.gdc";
+        bool isHeartDemo = format == 1 && scriptName == "heart.gdc";
+        bool isNoteDetectorDemo = format == 1 && scriptName == "notedetection.gdc";
+        bool isManager = format >= 2 && scriptName == "gamemanager.gdc";
+        bool isDetector = format >= 2 && scriptName == "notedetector.gdc";
+        if (!isLegacy && !isHeartDemo && !isNoteDetectorDemo && !isManager && !isDetector) {
+            continue;
+        }
 
-            if (!validateConfig(config)) {
-                qDebug() << "[WARNING] Configuration failed validation:" << config.displayName;
-                continue;
-            }
+        auto pos = qFromLittleEndian<quint64>(record.constData());
+        auto length = qFromLittleEndian<quint64>(record.constData() + 8);
+        if (length > 1024 * 1024 || pos > size - offsetBase || length > size - offsetBase - pos) {
+            break;
+        }
+        auto next = file.pos();
+        if (!file.seek(offsetBase + pos)) {
+            break;
+        }
+        QByteArray script = file.read(length);
+        if (quint64(script.size()) != length || !file.seek(next)) {
+            return Profile::Unknown;
+        }
 
-            for (const QString& version : config.md5Hashes) {
-                m_versionConfigs[version] = config;
+        int candidateField = -1;
+        auto names = identifiers(script, format == 1, isManager ? &candidateField : nullptr);
+        if (isLegacy || isHeartDemo || isNoteDetectorDemo) {
+            if (isLegacy && names.contains("Game") && names.contains("check_note") && names.contains("auto_note")) {
+                return names.contains("autoplay") ? Profile::Legacy : Profile::LegacyOnly;
             }
+            if (isHeartDemo && names.contains("gameActive") && names.contains("check_note")) {
+                return names.contains("autoplay") ? Profile::HeartDemo : Profile::DemoOnly;
+            }
+            if (isNoteDetectorDemo && names.contains("active_notes") && names.contains("set_note_accuracy")) {
+                return names.contains("AUTO") ? Profile::NoteDetectorDemo : Profile::DemoOnly;
+            }
+            continue;
+        }
+
+        if (!names.contains("autoplay") && !names.contains("dev_autoplay")) {
+            continue;
+        }
+        if (isManager) {
+            field = candidateField;
+            manager = names;
+            hasManager = true;
+        } else {
+            detector = names;
+            hasDetector = true;
+        }
+
+        if (hasManager && hasDetector) {
+            if (field >= 0 && manager.contains("dev_autoplay") && detector.contains("dev_autoplay") &&
+                manager.contains("devmode") && manager.contains("testmode")) {
+                return Profile::Manager;
+            }
+            if (manager.contains("autoplay") && detector.contains("autoplay") && detector.contains("active")) {
+                return Profile::Detector;
+            }
+            return Profile::ReleaseOnly;
         }
     }
-
-    if (m_versionConfigs.isEmpty()) {
-        m_lastError = "Config corrupted";
-        return false;
-    }
-
-    return true;
+    return Profile::Unknown;
 }
 
-std::optional<VersionConfig> ConfigManager::getVersionConfig(const QString& md5Hash) const
+Profile detect(const QString& path, int& field)
 {
-    auto it = m_versionConfigs.find(md5Hash);
-    if (it != m_versionConfigs.end())
-        return it.value();
-    return std::nullopt;
-}
-
-std::vector<int> ConfigManager::parseAutoplay(const QJsonArray& array)
-{
-    std::vector<int> pattern;
-    pattern.reserve(array.size());
-    for (const QJsonValue& v : array) {
-        if (v.isDouble()) {
-            int val = v.toInt();
-            pattern.push_back(val);
-        }
+    field = -1;
+    QFile exe(path);
+    auto profile = inspect(exe, field);
+    if (profile != Profile::Unknown) {
+        return profile;
     }
-    return pattern;
+    QFileInfo info(path);
+    QFile pack(info.dir().filePath(info.completeBaseName() + ".pck"));
+    return inspect(pack, field);
 }
-
-bool ConfigManager::validateConfig(const VersionConfig& config)
-{
-    if (config.autoplayPattern.empty())
-        return false;
-    
-    for (int byte : config.autoplayPattern) {
-        if (byte != -1 && (byte < 0 || byte > 255))
-            return false;
-    }
-
-    if (config.isPlayingOffset == 0 || config.timeOffset == 0)
-        return false;
-
-    if (std::abs(config.isPlayingOffset) > Constants::MAX_REASONABLE_OFFSET ||
-        std::abs(config.timeOffset) > Constants::MAX_REASONABLE_OFFSET)
-        return false;
-
-    return true;
 }
