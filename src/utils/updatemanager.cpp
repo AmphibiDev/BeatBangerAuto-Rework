@@ -1,78 +1,72 @@
 #include "updatemanager.h"
+#include "releaseversion.h"
 
-#include <QVersionNumber>
+#include <QCoreApplication>
+#include <QDesktopServices>
+#include <QJsonDocument>
+#include <QMessageBox>
+#include <QNetworkReply>
+#include <QTimer>
+#include <cstdio>
 
-UpdateManager::UpdateManager(QObject *parent)
+namespace {
+    constexpr const char* GITHUB_API_URL =
+        "https://api.github.com/repos/AmphibiDev/BeatBangerAuto-Rework/releases/latest";
+    constexpr const char* GITHUB_RELEASES_URL = "https://github.com/AmphibiDev/BeatBangerAuto-Rework/releases/tag/";
+    constexpr int NETWORK_REQUEST_TIMEOUT = 10000;
+}
+
+UpdateManager::UpdateManager(QObject* parent)
     : QObject(parent)
-    , m_networkManager(new QNetworkAccessManager(this))
-    , m_currentReply(nullptr)
-    , m_githubConfigUrl(Constants::GITHUB_CONFIG_URL)
-    , m_updateDialogShown(false)
 {
 }
 
 void UpdateManager::checkForUpdates()
 {
-    abortNetworkRequest();
+    QNetworkRequest request{QUrl(GITHUB_API_URL)};
+    request.setHeader(QNetworkRequest::UserAgentHeader, "BeatBangerAuto/" + QCoreApplication::applicationVersion());
+    request.setRawHeader("Accept", "application/vnd.github+json");
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
+    request.setTransferTimeout(NETWORK_REQUEST_TIMEOUT);
 
-    QUrl configUrl(m_githubConfigUrl);
-    QNetworkRequest request(configUrl);
-    request.setHeader(QNetworkRequest::UserAgentHeader, "BeatBangerAuto");
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    auto* reply = m_networkManager.get(request);
+    QTimer::singleShot(NETWORK_REQUEST_TIMEOUT, reply, &QNetworkReply::abort);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const bool success = reply->error() == QNetworkReply::NoError && status == 200;
+        const auto release = success ? QJsonDocument::fromJson(reply->readAll()).object() : QJsonObject();
+        const QString installed = QCoreApplication::applicationVersion();
+        const QString tag = ReleaseVersion::newerTag(release, installed);
 
-    request.setTransferTimeout(10000);
-    m_currentReply = m_networkManager->get(request);
-    connect(m_currentReply, &QNetworkReply::finished, this, &UpdateManager::onConfigDownloadFinished);
-}
-
-void UpdateManager::onConfigDownloadFinished()
-{
-    if (!m_currentReply) return;
-
-    QNetworkReply* reply = m_currentReply;
-    m_currentReply = nullptr;
-    reply->deleteLater();
-
-    if (reply->error() == QNetworkReply::NoError && !m_updateDialogShown) {
-        QJsonDocument document = QJsonDocument::fromJson(reply->readAll());
-        QString version = document.object().value("app_version").toString();
-        QVersionNumber remoteVersion = QVersionNumber::fromString(version).normalized();
-        QVersionNumber currentVersion = QVersionNumber::fromString(Constants::APP_VERSION).normalized();
-
-        if (remoteVersion > currentVersion) {
-            m_updateDialogShown = true;
-            showUpdateDialog();
+        if (QCoreApplication::arguments().contains("--diagnostics")) {
+            const auto remote = release.value("tag_name").toString();
+            std::fprintf(stderr, "GitHub HTTP %d | installed %s | latest %s | %s\n", status, qPrintable(installed),
+                         qPrintable(remote),
+                         success ? (tag.isEmpty() ? "no update" : "update available")
+                                 : qPrintable(reply->errorString()));
+            std::fflush(stderr);
         }
-    }
-
-    emit updateCheckFinished();
+        if (!tag.isEmpty()) {
+            showUpdateDialog(tag);
+        }
+    });
 }
 
-void UpdateManager::abortNetworkRequest()
+void UpdateManager::showUpdateDialog(const QString& tag)
 {
-    if (m_currentReply) {
-        m_currentReply->disconnect(this);
-        m_currentReply->abort();
-        m_currentReply->deleteLater();
-        m_currentReply = nullptr;
-    }
-}
+    auto* dialog = new QMessageBox(QMessageBox::Information, "Update available",
+                                   tr("BeatBangerAuto %1 is available. You have v%2.\n\nOpen the release on GitHub?")
+                                       .arg(tag, QCoreApplication::applicationVersion()),
+                                   QMessageBox::Yes | QMessageBox::No);
 
-void UpdateManager::showUpdateDialog()
-{
-    QMessageBox msgBox(
-        QMessageBox::Warning,
-        "New app version is available!",
-        "This program requires an update to function properly<br>"
-        "Would you like to visit GitHub releases tab to download update?",
-        QMessageBox::Yes | QMessageBox::No
-    );
-
-    msgBox.setWindowFlags(msgBox.windowFlags() & ~Qt::WindowContextHelpButtonHint);
-    msgBox.setTextFormat(Qt::RichText);
-    msgBox.setDefaultButton(QMessageBox::Yes);
-
-    if (msgBox.exec() == QMessageBox::Yes) {
-        QDesktopServices::openUrl(QUrl(Constants::GITHUB_RELEASES_URL));
-    }
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setTextFormat(Qt::PlainText);
+    dialog->setDefaultButton(QMessageBox::No);
+    connect(dialog, &QMessageBox::finished, this, [tag](int result) {
+        if (result == QMessageBox::Yes) {
+            QDesktopServices::openUrl(QUrl(QString(GITHUB_RELEASES_URL) + tag));
+        }
+    });
+    dialog->show();
 }

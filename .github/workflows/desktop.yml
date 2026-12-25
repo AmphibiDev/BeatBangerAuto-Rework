@@ -1,0 +1,222 @@
+name: Desktop releases
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  QT_VERSION: '6.11.2'
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Windows-x64
+            os: windows-2025
+            msvc: amd64
+            file: BeatBangerAuto-Windows-x64.exe
+          - platform: Windows-arm64
+            os: windows-11-arm
+            msvc: amd64_arm64
+            file: BeatBangerAuto-Windows-arm64.exe
+          - platform: Linux-x86_64
+            os: ubuntu-24.04
+            qt_host: linux
+            qt_arch: linux_gcc_64
+            file: BeatBangerAuto-Linux-x86_64.AppImage
+          - platform: Linux-arm64
+            os: ubuntu-24.04-arm
+            qt_host: linux_arm64
+            qt_arch: linux_gcc_arm64
+            file: BeatBangerAuto-Linux-arm64.AppImage
+          - platform: macOS-Universal
+            os: macos-15
+            file: BeatBangerAuto-macOS-Universal
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Select release version
+        shell: pwsh
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          New-Item -ItemType Directory -Path release | Out-Null
+          if ($env:TAG) {
+              $tag = $env:TAG
+              if ($env:PRERELEASE -eq 'true') {
+                  $tag = $tag -replace '[-+].+$', ''
+              }
+              if ($tag -notmatch '^v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)$') {
+                  throw 'Use a numeric release tag such as v0.7.1'
+              }
+              $version = [version]$Matches[1]
+              if ($version -lt [version]'0.7.1') {
+                  throw 'The first supported release is v0.7.1'
+              }
+              "APP_VERSION=$version" >> $env:GITHUB_ENV
+          }
+
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc }}
+
+      - name: Set up static Qt build
+        if: runner.os != 'Linux'
+        shell: pwsh
+        run: |
+          if ($IsMacOS -and !(Get-Command ninja -ErrorAction SilentlyContinue)) {
+              brew install ninja
+          }
+          $prefix = if ($IsWindows) { 'C:\QtStatic' } else { "$HOME/QtStatic" }
+          "QT_STATIC_PREFIX=$prefix" >> $env:GITHUB_ENV
+
+      - name: Restore static Qt
+        if: runner.os != 'Linux'
+        uses: actions/cache@v5
+        id: qt-cache
+        with:
+          path: ${{ env.QT_STATIC_PREFIX }}
+          key: qt-static-${{ matrix.platform }}-${{ matrix.os }}-${{ env.QT_VERSION }}-${{ hashFiles('packaging/static-qt.ps1') }}
+
+      - name: Build static Qt
+        if: runner.os != 'Linux' && steps.qt-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          if ($IsWindows) {
+              $env:TMP = (New-Item -ItemType Directory -Force -Path 'C:\qt-tmp').FullName
+              $env:TEMP = $env:TMP
+          }
+          ./packaging/static-qt.ps1 -Version $env:QT_VERSION -Prefix $env:QT_STATIC_PREFIX
+
+      - name: Install Qt
+        if: runner.os == 'Linux'
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: ${{ matrix.qt_host }}
+          arch: ${{ matrix.qt_arch }}
+          cache: true
+
+      - name: Install Linux packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools patchelf libegl1-mesa-dev libopengl-dev ninja-build
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          $options = @('-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=ON')
+          if ($env:APP_VERSION) {
+              $options += "-DBEATBANGER_RELEASE_VERSION=$env:APP_VERSION"
+          }
+          if ($env:QT_STATIC_PREFIX) {
+              $options += "-DCMAKE_PREFIX_PATH=$env:QT_STATIC_PREFIX"
+          } elseif ($IsLinux) {
+              if (!$env:QT_ROOT_DIR) { throw 'Missing Linux Qt installation' }
+              $options += "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
+          }
+          if ($IsWindows) {
+              $options += '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded'
+          }
+          if ($IsMacOS) {
+              $options += '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64', '-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0'
+              $options += '-DBEATBANGER_MACOS_STANDALONE=ON'
+          }
+          $options += '-G', 'Ninja'
+          cmake -S . -B build @options
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($env:APP_VERSION -and "CMAKE_PROJECT_VERSION:STATIC=$env:APP_VERSION" -notin (Get-Content build/CMakeCache.txt)) {
+              throw 'The configured version does not match the release tag'
+          }
+
+      - name: Compile
+        run: cmake --build build --parallel 3
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+
+      - name: Verify standalone EXE
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD "release/${{ matrix.file }}"
+          Copy-Item build/BeatBangerAuto.exe $exe
+          $expected = if ('${{ matrix.platform }}' -eq 'Windows-arm64') { 0xAA64 } else { 0x8664 }
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          $offset = [BitConverter]::ToInt32($bytes, 0x3C)
+          if ([BitConverter]::ToUInt16($bytes, $offset + 4) -ne $expected) {
+              throw "Wrong CPU architecture for $exe"
+          }
+          $imports = dumpbin /dependents $exe
+          if ($LASTEXITCODE) { throw "Could not inspect the EXE" }
+          if ($imports -match '^\s*(Qt6|VCRUNTIME|MSVCP|libgcc|libstdc\+\+|libwinpthread).*\.dll') {
+              throw "Unexpected runtime dependency: $imports"
+          }
+          $app = Start-Process -FilePath $exe -ArgumentList '--offline', '--seconds', '2' -WorkingDirectory release -WindowStyle Hidden -PassThru
+          if (!$app.WaitForExit(30000) -or $app.ExitCode -ne 0) {
+              throw 'Standalone EXE failed its startup check'
+          }
+
+      - name: Build and test AppImage
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash packaging/linux/appimage.sh "release/${{ matrix.file }}"
+
+      - name: Sign and test standalone universal Mach-O
+        if: runner.os == 'macOS'
+        run: bash packaging/macos/standalone.sh "build/${{ matrix.file }}" "release/${{ matrix.file }}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: release/${{ matrix.file }}
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
+  publish:
+    name: Attach five downloads
+    needs: build
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: release
+
+      - name: Upload to published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          files=(
+            release/BeatBangerAuto-Windows-x64.exe
+            release/BeatBangerAuto-Windows-arm64.exe
+            release/BeatBangerAuto-Linux-x86_64.AppImage
+            release/BeatBangerAuto-Linux-arm64.AppImage
+            release/BeatBangerAuto-macOS-Universal
+          )
+          for file in "${files[@]}"; do
+            test -s "$file"
+          done
+          gh release upload --clobber -- "$TAG" "${files[@]}"

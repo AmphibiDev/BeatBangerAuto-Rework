@@ -1,0 +1,23 @@
+BasedOnStyle: Microsoft
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterClass: true
+  AfterFunction: true
+  AfterControlStatement: Never
+  BeforeElse: false
+  AfterNamespace: false
+PointerAlignment: Left
+IndentWidth: 4
+AccessModifierOffset: -4
+BreakConstructorInitializers: BeforeComma
+ColumnLimit: 120
+InsertBraces: true
+SortIncludes: Never
+AllowShortFunctionsOnASingleLine: None
+FixNamespaceComments: false
+IndentCaseLabels: true
+
+SeparateDefinitionBlocks: Always
+AllowShortEnumsOnASingleLine: true
+NamespaceIndentation: All
+AllowShortBlocksOnASingleLine: Empty

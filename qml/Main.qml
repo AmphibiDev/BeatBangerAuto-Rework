@@ -3,8 +3,6 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 ApplicationWindow {
-    id: root
-
     visible: true
     width: 340
     height: 94
@@ -34,7 +32,6 @@ ApplicationWindow {
     Timer {
         id: cooldownTimer
         interval: 500
-        repeat: false
     }
 
     component StatusPanel: Column {
@@ -65,21 +62,12 @@ ApplicationWindow {
             color: "#888888"
             wrapMode: Text.Wrap
         }
-
     }
 
     component ControlButton: Item {
         id: button
 
-        property real scale: 1.0
-        property bool isEnabled: !cooldownTimer.running
-
-        transform: Scale {
-            xScale: button.scale
-            yScale: button.scale
-            origin.x: button.width / 2
-            origin.y: button.height / 2
-        }
+        enabled: !cooldownTimer.running
 
         Behavior on scale {
             NumberAnimation {
@@ -90,19 +78,13 @@ ApplicationWindow {
 
         Image {
             anchors.fill: parent
-            source: {
-                if (scanner && (scanner.inAutoplay || scanner.scanning)) {
-                    return "qrc:/resources/images/btn_on.png"
-                }
-                return "qrc:/resources/images/btn_off.png"
-            }
+            source: scanner && scanner.autoplayEnabled ? "qrc:/resources/images/btn_on.png" : "qrc:/resources/images/btn_off.png"
             fillMode: Image.PreserveAspectFit
-            opacity: button.isEnabled ? 1.0 : 0.6
+            opacity: button.enabled ? 1.0 : 0.6
         }
 
         MouseArea {
             anchors.fill: parent
-            enabled: button.isEnabled
 
             onClicked: {
                 if (scanner) {
