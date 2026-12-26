@@ -2,144 +2,102 @@
 
 # BeatBangerAuto Rework
 
-### *The Ultimate Hands-Free Experience for Beat Banger*
+One-click autoplay for **Beat Banger** on Windows, Linux and macOS.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](#desktop-platforms)
+[![Latest release](https://img.shields.io/github/v/release/AmphibiDev/BeatBangerAuto-Rework?label=release&color=f5b942)](https://github.com/AmphibiDev/BeatBangerAuto-Rework/releases/latest)
+[![Desktop builds](https://github.com/AmphibiDev/BeatBangerAuto-Rework/actions/workflows/desktop.yml/badge.svg?branch=main)](https://github.com/AmphibiDev/BeatBangerAuto-Rework/actions/workflows/desktop.yml)
+[![MIT license](https://img.shields.io/badge/license-MIT-64748b)](LICENSE)
 
-[Download Latest Release](https://github.com/AmphibiDev/BeatBangerAuto-Rework/releases/latest) | [Report a Bug](https://github.com/AmphibiDev/BeatBangerAuto-Rework/issues)
+<img src="resources/images/preview.png" width="380" alt="BeatBangerAuto window with the star button on the right">
 
----
-
-![BeatBangerAuto Interface](./resources/images/preview.png)
+Works with compatible **Legacy**, **Demo** and **Release** builds. [See tested versions][versions]
 
 </div>
 
-## What is BeatBangerAuto?
+## Download
 
-BeatBangerAuto is a powerful and one-click autoplay utility that lets you enjoy Beat Banger hands-free on any level or mod вЂ” without blocking your after-level rewards.
+Choose one file for your system. No installer or configuration file is needed.
 
-## Key Features
+| Platform | Latest download | First launch |
+| :--- | :--- | :--- |
+| **Windows** | [x64 EXE][win-x64] &middot; [ARM64 EXE][win-arm] | Double-click the EXE. |
+| **Linux** | [x86_64 AppImage][linux-x64] &middot; [ARM64 AppImage][linux-arm] | Allow execution, then open the AppImage. |
+| **macOS 14+** | [Universal DMG][mac] | Open the DMG and drag BeatBangerAuto to Applications. |
 
-- **Perfect Accuracy** - Hit every note perfectly
-- **Reward Preservation** - Keeps all rewards and progression after each level
-- **Universal Compatibility** - Works with any level, including custom mods
-- **Multi-Resolution Support** - Works with different screen and game resolutions
-- **Difficulty Modes Support** - Compatible with fast notes, disappearing notes, and all in-game modes
-- **Update notifications** - Checks for a newer stable GitHub release once at startup
-- **Pattern Scanning** - Uses advanced memory scanning, no manual updates needed
-- **One-Click Activation** - Simple interface for instant autoplay
+For Intel or AMD, choose **x64** or **x86_64**. For Snapdragon or AArch64, choose **ARM64**.
 
-## Installation & Usage
+## Quick start
 
-### Quick Start
+1. Open Beat Banger and BeatBangerAuto in either order.
+2. Click the **star** to enable autoplay.
+3. When you see **Autoplay is active**, select a level in the game.
 
-1. **Download** the latest version from [Releases](https://github.com/AmphibiDev/BeatBangerAuto-Rework/releases/latest)
-2. **Launch** Beat Banger (if not already running)
-3. **Run** BeatBangerAuto for your platform
-4. **Click** the large star button on the right
-5. **Wait** until you see the text: `Autoplay is active`
-6. **Select** your desired level in-game
-7. **Enjoy**!
+Click the star again to play manually. Autoplay turns off when the game closes.
 
-## Desktop platforms
+## Guides and support
 
-| Platform | Release download | Launch |
-| --- | --- | --- |
-| Windows x64 | `BeatBangerAuto-Windows-x64.exe` | Double-click the EXE. |
-| Windows ARM64 | `BeatBangerAuto-Windows-arm64.exe` | Double-click the EXE. |
-| Linux x86-64 | `BeatBangerAuto-Linux-x86_64.AppImage` | Allow execution once, then open the AppImage. |
-| Linux ARM64 | `BeatBangerAuto-Linux-arm64.AppImage` | Allow execution once, then open the AppImage. |
-| macOS 14+ Intel and Apple silicon | `BeatBangerAuto-macOS-Universal` | Allow execution once, then launch the binary. |
+<details>
+<summary><strong>Linux and macOS launch instructions</strong></summary>
 
-Choose the download for your CPU. The macOS executable covers both Intel and Apple silicon. Windows and Linux ARM64 game compatibility still needs testing on real hardware.
-
-Start Beat Banger separately. The game must have a compatible Godot data pack. Rework checks the executable, an adjacent `.pck` file, or the app's `Contents/Resources` directory.
-
-### Linux
-
-Run `uname -m` to check your CPU. For `aarch64`, replace `x86_64` with `arm64` in both commands.
+**Linux** downloads show the platform in GitHub Assets. The saved filename contains just the app name, architecture and extension. The app requires glibc 2.35 or newer. Open a terminal in the download folder and run `uname -m` to check your architecture. If it reports `aarch64`, replace `x86_64` with `aarch64` in both commands.
 
 ```sh
-chmod +x BeatBangerAuto-Linux-x86_64.AppImage
-./BeatBangerAuto-Linux-x86_64.AppImage
+chmod +x BeatBangerAuto-x86_64.AppImage
+./BeatBangerAuto-x86_64.AppImage
 ```
 
-The AppImage includes Qt and targets native Linux game builds. If FUSE is unavailable, add `--appimage-extract-and-run` to the command. The system must allow access to the running game. [Linux Yama](https://docs.kernel.org/admin-guide/LSM/Yama.html) may restrict access even for applications running as the same user. Rework reports access errors and leaves system settings unchanged.
+If FUSE is unavailable, add `--appimage-extract-and-run` to the second command.
 
-### macOS
+**macOS** uses one DMG for Intel and Apple silicon. Open it, drag BeatBangerAuto to Applications, eject the disk image and open the app from Applications.
 
-The release is a single Universal Mach-O executable for Intel and Apple silicon. Qt, QML and the application resources are linked into the executable. Start it from Terminal in the download directory.
+The app is ad hoc signed. macOS may block it because it lacks Developer ID signing and notarization.
 
-```sh
-chmod +x BeatBangerAuto-macOS-Universal
-./BeatBangerAuto-macOS-Universal
-```
+</details>
 
-The executable opens the Qt window. When opened from Finder it may also open Terminal. The workflow uses ad hoc signing. Without Developer ID signing and notarization, macOS may block launch. The [Debugging Tool entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.debugger) cannot grant access to a protected game that disallows debugging.
+<details>
+<summary><strong>Troubleshooting</strong></summary>
 
-### Native builds
+**Stuck on `Waiting for a game` or `Game Version: Not Detected`?**
 
-Install Qt 6.8 or newer with Quick, Widgets and Network, a C++17 compiler and CMake. On macOS, use CMake 3.21.1 or newer and a static Qt kit. With a shared Qt kit, configure with `-DBEATBANGER_MACOS_STANDALONE=OFF` for a development app bundle.
+- Run one copy of Beat Banger and open the main menu.
+- Check the [tested versions][versions]. If your game uses a separate `.pck` file, keep it in its original location.
+- On Linux, use the native game build. In-game support on macOS and ARM64 is experimental.
 
-To reproduce the standalone release on a Mac with Xcode, Ninja, CMake and PowerShell 7 installed, run the following from the repository root.
+**Access denied?**
 
-```sh
-pwsh -File packaging/static-qt.ps1 -Version 6.11.2 -Prefix "$HOME/QtStatic"
-"$HOME/QtStatic/bin/qt-cmake" -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
-    -DBEATBANGER_MACOS_STANDALONE=ON -DBUILD_TESTING=ON
-cmake --build build-mac --parallel 3
-ctest --test-dir build-mac --output-on-failure
-mkdir -p release
-bash packaging/macos/standalone.sh build-mac/BeatBangerAuto-macOS-Universal release/BeatBangerAuto-macOS-Universal
-```
+Run both programs under the same user account. Linux process restrictions and macOS app protections can prevent access to the game.
 
-For a standard local build, use the Qt kit for your platform.
+[Report an issue][issues] with your OS, CPU architecture, game version and the exact message you see.
+
+</details>
+
+<details>
+<summary><strong>Updates and offline use</strong></summary>
+
+BeatBangerAuto checks [GitHub Releases][releases] at startup and lets you know when an update is available. Replace your executable with the latest download to update. Use `--offline` to skip the check.
+
+</details>
+
+<details>
+<summary><strong>Build from source</strong></summary>
+
+Use a C++17 compiler, CMake 3.18+ (3.21.1+ on macOS) and Qt 6.8+ with Quick, Widgets and Network. On macOS, use a static Qt kit. For a development app bundle with shared Qt, add `-DBEATBANGER_MACOS_STANDALONE=OFF` to the first command.
 
 ```sh
 qt-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
-cmake --install build --config Release --prefix dist
 ```
 
-`SessionTests` creates a small child process and checks its PID before testing autoplay and restoration. It skips the test if another copy of Beat Banger is running or if macOS denies access. A skipped test leaves runtime support unverified.
-
-## Supported Versions
-
-BeatBangerAuto Rework supports compatible **Legacy, Demo and Release** builds.
-
-For a complete list of tested versions, check the [supported versions sheet](https://docs.google.com/spreadsheets/d/e/2PACX-1vRdfOn-dYrf2Dup2ROyMIACQeno5k1aMsItb5RdtueNqjJVRv209OaGDlvkP1J2jBoUzf1x4eBTvoB3/pubhtml).
-
-## Updates
-
-No companion configuration files are needed. At startup the app checks the latest published GitHub release in the background. If a newer version is available, you can open the release page. Downloads and installation are manual. Launch with `--offline` to skip the check.
-
-## Publishing a release
-
-Publish a GitHub release from a commit that includes `.github/workflows/desktop.yml`. Use a numeric tag starting at `v0.7.1`, for example `v0.7.2` or `v0.8`. For a GitHub prerelease, a suffix such as `-rc.1` is allowed and only the numeric part is embedded. The workflow embeds the numeric version from the tag, builds and tests all three platforms, then uploads the five downloads listed above. A rerun replaces matching assets. Other attachments are left alone. GitHub also provides its standard source archives.
-
-Use **Actions → Desktop releases → Run workflow** to test packaging without publishing. Manual runs use the version in `CMakeLists.txt`. The Windows and Linux jobs use separate x64 and ARM64 runners and check each executable’s architecture before upload. The first Windows and macOS builds compile static Qt from source. The macOS job checks both architectures, rejects dependencies outside the system libraries and launches the executable in an isolated directory. Running the workflow on the default branch can warm the cache for release builds.
-
-Repositories with [immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) must attach assets before publishing. In that case, use a manual build and attach its five files to the draft.
-
-## Troubleshooting
-
-<details>
-<summary>Common Issues & Solutions</summary>
-
-### "Autoplay is not working"
-- Ensure that multiple instances of Beat Banger are not running
-- Run both programs under the same user account
-- Check the platform-specific requirements above
+The [desktop workflow](.github/workflows/desktop.yml) contains the packaging steps for all five downloads.
 
 </details>
 
----
-
-<div align="center">
-
-в­ђ If you find this useful, please star the repository!
-
-</div>
+[win-x64]: https://github.com/AmphibiDev/BeatBangerAuto-Rework/releases/latest/download/BeatBangerAuto-Windows-x64.exe
+[win-arm]: https://github.com/AmphibiDev/BeatBangerAuto-Rework/releases/latest/download/BeatBangerAuto-Windows-arm64.exe
+[linux-x64]: https://github.com/AmphibiDev/BeatBangerAuto-Rework/releases/latest/download/BeatBangerAuto-x86_64.AppImage
+[linux-arm]: https://github.com/AmphibiDev/BeatBangerAuto-Rework/releases/latest/download/BeatBangerAuto-aarch64.AppImage
+[mac]: https://github.com/AmphibiDev/BeatBangerAuto-Rework/releases/latest/download/BeatBangerAuto-macOS-Universal.dmg
+[versions]: https://docs.google.com/spreadsheets/d/e/2PACX-1vRdfOn-dYrf2Dup2ROyMIACQeno5k1aMsItb5RdtueNqjJVRv209OaGDlvkP1J2jBoUzf1x4eBTvoB3/pubhtml
+[releases]: https://github.com/AmphibiDev/BeatBangerAuto-Rework/releases/latest
+[issues]: https://github.com/AmphibiDev/BeatBangerAuto-Rework/issues/new

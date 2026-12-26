@@ -3,7 +3,7 @@ if(CMAKE_HOST_APPLE)
     cmake_minimum_required(VERSION 3.21.1)
 endif()
 
-set(BEATBANGER_RELEASE_VERSION "0.7.1" CACHE STRING "Application version")
+set(BEATBANGER_RELEASE_VERSION "0.7.2" CACHE STRING "Application version")
 if(NOT BEATBANGER_RELEASE_VERSION MATCHES "^[0-9]+[.][0-9]+([.][0-9]+)?$")
     message(FATAL_ERROR "Expected a numeric version such as 0.7.1")
 endif()
@@ -38,8 +38,16 @@ if(WIN32)
     set(PROCESS_SOURCE src/platform/windows/processmanager.cpp)
     set(APP_PLATFORM_SOURCES resources/appicon.rc)
 elseif(APPLE)
-    option(BEATBANGER_MACOS_STANDALONE "Link a single macOS executable with static Qt" ON)
+    option(BEATBANGER_MACOS_STANDALONE "Build a self-contained macOS app with static Qt" ON)
     set(PROCESS_SOURCE src/platform/macos/processmanager.cpp)
+    set(APP_PLATFORM_SOURCES "${CMAKE_CURRENT_BINARY_DIR}/BeatBangerAuto.icns")
+    add_custom_command(OUTPUT "${APP_PLATFORM_SOURCES}"
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/icon.sh"
+            "${CMAKE_CURRENT_SOURCE_DIR}/resources/images/btn_on.png" "${APP_PLATFORM_SOURCES}"
+        DEPENDS packaging/macos/icon.sh resources/images/btn_on.png
+        VERBATIM
+    )
+    set_source_files_properties("${APP_PLATFORM_SOURCES}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(PROCESS_SOURCE src/platform/linux/processmanager.cpp)
 else()
@@ -82,27 +90,10 @@ qt_add_qml_module(BeatBangerAuto
 
 set_target_properties(BeatBangerAuto PROPERTIES WIN32_EXECUTABLE TRUE)
 
-if(APPLE AND BEATBANGER_MACOS_STANDALONE)
-    get_target_property(QT_CORE_TYPE Qt6::Core TYPE)
-    if(NOT QT_CORE_TYPE STREQUAL "STATIC_LIBRARY")
-        message(FATAL_ERROR "Standalone macOS builds require static Qt. Use packaging/static-qt.ps1 or set BEATBANGER_MACOS_STANDALONE=OFF for a development bundle.")
-    endif()
-
-    set(MAC_EXECUTABLE "BeatBangerAuto-macOS-Universal")
-    set(MAC_PLIST "${CMAKE_CURRENT_BINARY_DIR}/BeatBangerAuto.plist")
-    configure_file(packaging/macos/Info.plist.in "${MAC_PLIST}" @ONLY)
-    set_target_properties(BeatBangerAuto PROPERTIES
-        MACOSX_BUNDLE FALSE
-        OUTPUT_NAME "${MAC_EXECUTABLE}"
-        LINK_DEPENDS "${MAC_PLIST}"
-    )
-    target_link_options(BeatBangerAuto PRIVATE "LINKER:-sectcreate,__TEXT,__info_plist,${MAC_PLIST}")
-elseif(APPLE)
+if(APPLE)
     set_target_properties(BeatBangerAuto PROPERTIES
         MACOSX_BUNDLE TRUE
-        MACOSX_BUNDLE_GUI_IDENTIFIER "dev.amphibi.BeatBangerAuto"
-        MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
-        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/Info.plist.in"
         XCODE_ATTRIBUTE_ENABLE_HARDENED_RUNTIME YES
         XCODE_ATTRIBUTE_CODE_SIGN_ENTITLEMENTS "${CMAKE_CURRENT_SOURCE_DIR}/resources/BeatBangerAuto.entitlements"
     )
@@ -116,6 +107,11 @@ target_link_libraries(BeatBangerAuto
 )
 
 if(APPLE AND BEATBANGER_MACOS_STANDALONE)
+    get_target_property(QT_CORE_TYPE Qt6::Core TYPE)
+    if(NOT QT_CORE_TYPE STREQUAL "STATIC_LIBRARY")
+        message(FATAL_ERROR "Standalone macOS builds require static Qt. Use packaging/static-qt.ps1 or set BEATBANGER_MACOS_STANDALONE=OFF for a development bundle.")
+    endif()
+
     qt_import_plugins(BeatBangerAuto
         INCLUDE Qt6::QCocoaIntegrationPlugin Qt6::QOffscreenIntegrationPlugin Qt6::QSecureTransportBackendPlugin
     )
@@ -137,6 +133,7 @@ if((APPLE AND NOT BEATBANGER_MACOS_STANDALONE) OR CMAKE_SYSTEM_NAME STREQUAL "Li
         TARGET BeatBangerAuto
         OUTPUT_SCRIPT deploy_script
         ${deploy_plugins}
+        NO_TRANSLATIONS
         NO_UNSUPPORTED_PLATFORM_ERROR
     )
     install(SCRIPT ${deploy_script})

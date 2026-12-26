@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.AmphibiDev.BeatBangerAuto</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>BeatBangerAuto Rework</name>
+  <summary>Enable autoplay in Beat Banger</summary>
+  <description>
+    <p>BeatBangerAuto Rework detects compatible Legacy, Demo and Release builds of Beat Banger. Use the star button to turn autoplay on or off while the game is running.</p>
+  </description>
+  <launchable type="desktop-id">BeatBangerAuto.desktop</launchable>
+  <url type="homepage">https://github.com/AmphibiDev/BeatBangerAuto-Rework</url>
+</component>

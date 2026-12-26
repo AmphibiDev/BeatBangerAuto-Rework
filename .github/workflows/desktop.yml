@@ -24,21 +24,17 @@ jobs:
             file: BeatBangerAuto-Windows-x64.exe
           - platform: Windows-arm64
             os: windows-11-arm
-            msvc: amd64_arm64
+            msvc: arm64
             file: BeatBangerAuto-Windows-arm64.exe
           - platform: Linux-x86_64
-            os: ubuntu-24.04
-            qt_host: linux
-            qt_arch: linux_gcc_64
-            file: BeatBangerAuto-Linux-x86_64.AppImage
+            os: ubuntu-22.04
+            file: BeatBangerAuto-x86_64.AppImage
           - platform: Linux-arm64
-            os: ubuntu-24.04-arm
-            qt_host: linux_arm64
-            qt_arch: linux_gcc_arm64
-            file: BeatBangerAuto-Linux-arm64.AppImage
+            os: ubuntu-22.04-arm
+            file: BeatBangerAuto-aarch64.AppImage
           - platform: macOS-Universal
             os: macos-15
-            file: BeatBangerAuto-macOS-Universal
+            file: BeatBangerAuto-macOS-Universal.dmg
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -69,9 +65,19 @@ jobs:
 
       - name: Set up MSVC
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: ${{ matrix.msvc }}
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio C++ tools not found' }
+          $devCmd = "$vs\Common7\Tools\VsDevCmd.bat"
+          $vars = cmd.exe /d /c "call `"$devCmd`" -no_logo -host_arch=amd64 -arch=${{ matrix.msvc }} && set"
+          if ($LASTEXITCODE) { throw 'Could not initialize MSVC' }
+          foreach ($line in $vars) {
+              if ($line -match '^([A-Za-z_][A-Za-z_0-9()]*?)=(.*)$' -and $Matches[2] -cne [Environment]::GetEnvironmentVariable($Matches[1])) {
+                  $line >> $env:GITHUB_ENV
+              }
+          }
 
       - name: Set up static Qt build
         if: runner.os != 'Linux'
@@ -101,20 +107,49 @@ jobs:
           }
           ./packaging/static-qt.ps1 -Version $env:QT_VERSION -Prefix $env:QT_STATIC_PREFIX
 
-      - name: Install Qt
-        if: runner.os == 'Linux'
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: ${{ env.QT_VERSION }}
-          host: ${{ matrix.qt_host }}
-          arch: ${{ matrix.qt_arch }}
-          cache: true
-
-      - name: Install Linux packaging tools
+      - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y squashfs-tools patchelf libegl1-mesa-dev libopengl-dev ninja-build
+          sudo apt-get install -y squashfs-tools patchelf libegl1-mesa-dev libopengl-dev ninja-build \
+            appstream desktop-file-utils libfontconfig1-dev libx11-xcb-dev libxrender-dev libxkbcommon-x11-dev \
+            libxcb-cursor-dev libxcb-icccm4-dev libxcb-image0-dev libxcb-keysyms1-dev libxcb-randr0-dev \
+            libxcb-render-util0-dev libxcb-shape0-dev libxcb-sync-dev libxcb-xfixes0-dev libxcb-xkb-dev \
+            libxcb-glx0-dev libxcb-util-dev libxcb-xinput-dev libwayland-dev wayland-protocols libssl-dev
+
+      - name: Install Qt for Linux x86_64
+        if: matrix.platform == 'Linux-x86_64'
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          modules: qttasktree
+          cache: true
+
+      - name: Restore Qt for Linux ARM64
+        if: matrix.platform == 'Linux-arm64'
+        id: linux-qt
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/QtArm
+          key: qt-${{ matrix.os }}-${{ env.QT_VERSION }}-${{ hashFiles('packaging/linux/qt.sh') }}
+
+      - name: Build Qt for Linux ARM64
+        if: matrix.platform == 'Linux-arm64' && steps.linux-qt.outputs.cache-hit != 'true'
+        run: QT_ROOT_DIR="$HOME/QtArm" bash packaging/linux/qt.sh
+
+      - name: Cache Qt for Linux ARM64
+        if: matrix.platform == 'Linux-arm64' && steps.linux-qt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/QtArm
+          key: ${{ steps.linux-qt.outputs.cache-primary-key }}
+
+      - name: Select Qt for Linux ARM64
+        if: matrix.platform == 'Linux-arm64'
+        run: |
+          echo "QT_ROOT_DIR=$HOME/QtArm" >> "$GITHUB_ENV"
+          echo "$HOME/QtArm/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/QtArm/lib" >> "$GITHUB_ENV"
 
       - name: Configure
         shell: pwsh
@@ -177,9 +212,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash packaging/linux/appimage.sh "release/${{ matrix.file }}"
 
-      - name: Sign and test standalone universal Mach-O
+      - name: Test AppImage on Ubuntu 22.04 and Debian 12 without network
+        if: runner.os == 'Linux'
+        run: |
+          bash packaging/linux/test-appimage.sh "release/${{ matrix.file }}" ubuntu:22.04
+          bash packaging/linux/test-appimage.sh "release/${{ matrix.file }}" debian:12-slim
+
+      - name: Package and test universal macOS DMG
         if: runner.os == 'macOS'
-        run: bash packaging/macos/standalone.sh "build/${{ matrix.file }}" "release/${{ matrix.file }}"
+        run: bash packaging/macos/dmg.sh build/BeatBangerAuto.app "release/${{ matrix.file }}"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -212,11 +253,11 @@ jobs:
           files=(
             release/BeatBangerAuto-Windows-x64.exe
             release/BeatBangerAuto-Windows-arm64.exe
-            release/BeatBangerAuto-Linux-x86_64.AppImage
-            release/BeatBangerAuto-Linux-arm64.AppImage
-            release/BeatBangerAuto-macOS-Universal
+            'release/BeatBangerAuto-x86_64.AppImage#BeatBangerAuto-Linux-x86_64.AppImage'
+            'release/BeatBangerAuto-aarch64.AppImage#BeatBangerAuto-Linux-arm64.AppImage'
+            release/BeatBangerAuto-macOS-Universal.dmg
           )
           for file in "${files[@]}"; do
-            test -s "$file"
+            test -s "${file%%#*}"
           done
           gh release upload --clobber -- "$TAG" "${files[@]}"

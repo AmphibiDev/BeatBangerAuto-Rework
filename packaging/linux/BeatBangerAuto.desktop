@@ -1,6 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=BeatBangerAuto
+Name=BeatBangerAuto Rework
+Comment=Enable autoplay in Beat Banger
 Exec=BeatBangerAuto
 Icon=BeatBangerAuto
 Categories=Game;
